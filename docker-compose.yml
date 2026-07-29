@@ -1,0 +1,60 @@
+services:
+  mongodb:
+    image: mongo:7
+    container_name: trdizin-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?MONGO_ROOT_PASSWORD gerekli, .env dosyanızı kontrol edin}
+    volumes:
+      - mongo_data:/data/db
+
+  trino:
+    image: trinodb/trino:latest
+    container_name: trdizin-trino
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./trino/etc:/etc/trino
+    depends_on:
+      - mongodb
+
+  superset-db:
+    image: postgres:15
+    container_name: trdizin-superset-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${SUPERSET_DB_NAME:-superset}
+      POSTGRES_USER: ${SUPERSET_DB_USER:-superset}
+      POSTGRES_PASSWORD: ${SUPERSET_DB_PASSWORD:?SUPERSET_DB_PASSWORD gerekli, .env dosyanızı kontrol edin}
+    volumes:
+      - superset_db_data:/var/lib/postgresql/data
+
+  superset:
+    build:
+      context: ./superset
+    container_name: trdizin-superset
+    restart: unless-stopped
+    ports:
+      - "8088:8088"
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?SUPERSET_SECRET_KEY gerekli, .env dosyanızı kontrol edin}
+      DATABASE_DIALECT: postgresql
+      DATABASE_HOST: superset-db
+      DATABASE_PORT: "5432"
+      DATABASE_DB: ${SUPERSET_DB_NAME:-superset}
+      DATABASE_USER: ${SUPERSET_DB_USER:-superset}
+      DATABASE_PASSWORD: ${SUPERSET_DB_PASSWORD:?SUPERSET_DB_PASSWORD gerekli, .env dosyanızı kontrol edin}
+    depends_on:
+      - superset-db
+      - trino
+    volumes:
+      - superset_home:/app/superset_home
+
+volumes:
+  mongo_data:
+  superset_db_data:
+  superset_home:
