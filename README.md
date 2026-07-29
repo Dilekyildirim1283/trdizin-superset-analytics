@@ -102,7 +102,21 @@ Bu script `raw_records` koleksiyonundaki ham, iç içe geçmiş WOS kayıtların
 `year`, `journal`, `publishers`, `institutions`, `subjects`, `countries`, `doctypes`,
 `open_access_gold` gibi düz alanlar içeren `articles` koleksiyonuna yazar.
 
-### 7. Superset'te veritabanı bağlantısı
+### 6b. Hazır dashboard'ları içe aktarma (kısayol)
+
+Yukarıdaki adımlarla oluşturulan tüm dashboard, chart ve dataset tanımları
+`superset/dashboards_export.zip` dosyasında saklanır (şifreler maskelenmiş
+olarak export edilir, `docker exec` ile MySQL bağlantı şifresini export
+sonrası siz elle güncellemeniz gerekir). Sıfırdan Adım 7-8'i tekrar yapmak
+yerine, Superset arayüzünde:
+
+**Settings → Import Dashboards** (veya **Dashboards → Import**) → `superset/
+dashboards_export.zip` dosyasını seçin → içe aktarın.
+
+MySQL bağlantısı import sonrası şifre istenirse, `trdizin-grobid-project`'in
+`.env` dosyasındaki `MYSQL_USER` / `MYSQL_PASSWORD` değerlerini girin.
+
+### 7. Superset'te veritabanı bağlantısı (sıfırdan kurulum için)
 
 1. `http://localhost:8088` adresine gidin, `admin` / `admin` ile giriş yapın.
 2. **Data → Databases → + Database → Trino**
