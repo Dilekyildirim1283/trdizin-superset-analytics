@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 .env
 .DS_Store
+scripts/.sync_resume_token.json
+sunum_hazirlik.md

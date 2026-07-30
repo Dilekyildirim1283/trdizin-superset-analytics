@@ -3,6 +3,7 @@ services:
     image: mongo:7
     container_name: trdizin-mongo
     restart: unless-stopped
+    command: ["--replSet", "rs0", "--bind_ip_all", "--keyFile", "/etc/mongo-keyfile/keyfile"]
     ports:
       - "27017:27017"
     environment:
@@ -10,6 +11,15 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?MONGO_ROOT_PASSWORD gerekli, .env dosyanızı kontrol edin}
     volumes:
       - mongo_data:/data/db
+      - mongo_keyfile:/etc/mongo-keyfile
+    healthcheck:
+      test: >
+        mongosh --quiet -u $${MONGO_INITDB_ROOT_USERNAME} -p $${MONGO_INITDB_ROOT_PASSWORD}
+        --authenticationDatabase admin --eval "db.adminCommand('ping')"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
   trino:
     image: trinodb/trino:latest
@@ -21,6 +31,20 @@ services:
       - ./trino/etc:/etc/trino
     depends_on:
       - mongodb
+
+  sync-worker:
+    build:
+      context: ./scripts
+    container_name: trdizin-sync-worker
+    restart: unless-stopped
+    environment:
+      MONGO_URI: mongodb://${MONGO_ROOT_USERNAME:-admin}:${MONGO_ROOT_PASSWORD}@mongodb:27017/trdizin?authSource=admin
+      RESUME_TOKEN_PATH: /data/sync_resume_token.json
+    volumes:
+      - sync_worker_state:/data
+    depends_on:
+      mongodb:
+        condition: service_healthy
 
   superset-db:
     image: postgres:15
@@ -58,3 +82,7 @@ volumes:
   mongo_data:
   superset_db_data:
   superset_home:
+  sync_worker_state:
+  mongo_keyfile:
+    external: true
+    name: trdizin_mongo_keyfile

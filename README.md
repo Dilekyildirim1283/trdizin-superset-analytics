@@ -6,10 +6,14 @@ TR Dizin / Web of Science (WOS) formatındaki yayın verisinin MongoDB'ye aktar�
 
 ```
 ulakbim.json (ham WOS verisi)
-      │  mongoimport
+      │  mongoimport (tek seferlik ilk yükleme)
       ▼
 MongoDB: trdizin.raw_records   (ham, iç içe geçmiş WOS kayıtları)
-      │  scripts/flatten_to_articles.py
+      │
+      ├─ scripts/flatten_to_articles.py   (tek seferlik/toplu: hepsini baştan yeniden oluşturur)
+      │
+      └─ scripts/sync_change_stream.py    (sürekli çalışan servis: yeni/değişen/silinen
+      │                                     kayıtları CANLI olarak articles'a yansıtır)
       ▼
 MongoDB: trdizin.articles      (düzleştirilmiş, sorgulanabilir alanlar)
       │
@@ -21,6 +25,13 @@ Apache Superset                (dashboard / grafikler)
 ```
 
 Superset MongoDB'ye doğrudan bağlanamadığı için (SQL tabanlı değil), aradaki köprü **Trino**'dur.
+
+`raw_records` → `articles` dönüşümü iki şekilde çalışabilir: `flatten_to_articles.py`
+tüm koleksiyonu baştan okuyup `articles`'ı sıfırdan yeniden oluşturur (toplu/tek
+seferlik). `sync_change_stream.py` ise MongoDB **Change Streams** kullanarak
+`raw_records`'daki her ekleme/güncelleme/silme olayını anında (canlı) `articles`'a
+yansıtır — `docker compose up -d` ile birlikte `trdizin-sync-worker` servisi olarak
+sürekli arka planda çalışır.
 
 ## Gereksinimler
 
@@ -48,6 +59,23 @@ brew install mongodb-database-tools
 brew install mongodb/brew/mongosh
 ```
 
+### 1b. MongoDB replica set keyfile'ı (yalnızca ilk kurulumda)
+
+MongoDB **Change Streams** (canlı senkronizasyon) özelliği, MongoDB'nin bir
+**replica set** olarak çalışmasını gerektirir (standalone modda çalışmaz).
+Auth açıkken replica set üyeleri arası kimlik doğrulaması için bir keyfile
+gerekiyor; bunu host dosya sisteminde değil, doğrudan bir Docker volume
+içinde (sahiplik/izin sorunlarından kaçınmak için) oluşturuyoruz:
+
+```bash
+docker volume create trdizin_mongo_keyfile
+docker run --rm -v trdizin_mongo_keyfile:/keyfile-dir mongo:7 sh -c "
+  openssl rand -base64 756 > /keyfile-dir/keyfile &&
+  chown 999:999 /keyfile-dir/keyfile &&
+  chmod 400 /keyfile-dir/keyfile
+"
+```
+
 ### 2. Servisleri ayağa kaldırma
 
 ```bash
@@ -57,6 +85,7 @@ docker compose up -d
 Bu, şu container'ları başlatır:
 - `trdizin-mongo` — MongoDB (port 27017, kullanıcı/şifre `.env` dosyasından okunur)
 - `trdizin-trino` — Trino (port 8080)
+- `trdizin-sync-worker` — `raw_records` → `articles` canlı senkronizasyon servisi
 - `trdizin-superset-db` — Superset'in kendi metadata veritabanı (Postgres)
 - `trdizin-superset` — Superset (port 8088, `superset/Dockerfile` ile Trino sürücüsü dahil edilerek build edilir)
 
@@ -64,6 +93,18 @@ Durumu kontrol edin:
 ```bash
 docker ps
 ```
+
+### 2b. Replica set'i devreye alma (yalnızca ilk kurulumda)
+
+```bash
+docker exec trdizin-mongo mongosh --quiet -u admin -p admin123 --authenticationDatabase admin \
+  --eval "rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'mongodb:27017'}]})"
+```
+
+(`admin123` yerine `.env`'de belirlediğiniz `MONGO_ROOT_PASSWORD` değerini kullanın.
+Host olarak `localhost:27017` **değil**, Docker network'ündeki servis adı olan
+`mongodb:27017` kullanılmalı — aksi halde diğer container'lar [Trino, sync-worker]
+replica set'e bağlanamaz.)
 
 ### 3. Superset ilk kurulumu (yalnızca ilk seferde)
 
@@ -163,6 +204,39 @@ göstermek için, `trdizin-grobid-project`'in MySQL veritabanına da bağlanıla
    GROBID işlem durumu, eşleşme performansı, eşleşme skor dağılımı gibi grafikler
    oluşturulabilir — bkz. **"GROBID Performans Dashboard"**.
 
+### 10. Canlı senkronizasyonu test etme
+
+`trdizin-sync-worker` servisi sürekli `raw_records`'ı dinler. Test etmek için:
+
+```bash
+docker exec trdizin-mongo mongosh --quiet -u admin -p admin123 --authenticationDatabase admin trdizin --eval '
+db.raw_records.insertOne({
+  Data: { Records: { records: { REC: [{
+    UID: "WOS:DENEME0001",
+    static_data: {
+      summary: {
+        pub_info: { pubyear: 2026, journal_oas_gold: "Y" },
+        titles: { title: [{type:"source", content:"Deneme Dergi"}, {type:"item", content:"Deneme Makale"}] },
+        publishers: { publisher: { names: { name: { full_name: "Deneme Yayinevi" } } } }
+      },
+      fullrecord_metadata: {
+        addresses: { address_name: { address_spec: { country: "Turkiye", organizations: { organization: [{pref:"Y", content:"Deneme Universitesi"}] } } } },
+        category_info: { subjects: { subject: [{content:"Test"}] } }
+      }
+    }
+  }]}}}
+})'
+```
+
+Ardından `docker logs trdizin-sync-worker --tail 5` ile bir `INSERT` log satırı
+görmelisiniz, ve Superset'te ilgili dashboard'u yenilediğinizde yeni kayıt
+istatistiklere yansımış olmalı. Test kaydını silmek için:
+
+```bash
+docker exec trdizin-mongo mongosh --quiet -u admin -p admin123 --authenticationDatabase admin trdizin \
+  --eval 'db.raw_records.deleteOne({"Data.Records.records.REC.UID": "WOS:DENEME0001"})'
+```
+
 ## Mevcut Dashboard'lar
 
 **"TR Dizin BI Dashboard"** aşağıdaki grafikleri içerir:
@@ -192,6 +266,12 @@ grafikleri içerir:
   eklenmesi gerekebilir.
 - World Map görselleştirmesi (Superset'in legacy chart tipi) renk şeması
   özelleştirmesine izin vermiyor.
+- Replica set'i **`localhost:27017`** host'uyla initiate ederseniz, sadece
+  `trdizin-mongo` container'ının kendi içinden bağlanan client'lar (örn. `docker
+  exec` ile mongosh) çalışır; Trino ve `sync-worker` gibi **başka container'lardan**
+  gelen bağlantılar `localhost:27017`'ye ulaşamadığı için `ServerSelectionTimeoutError`
+  hatası alır. Bu yüzden replica set host'u mutlaka Docker network servis adı olan
+  **`mongodb:27017`** olmalı (bkz. Adım 2b).
 
 ## Proje Yapısı
 
